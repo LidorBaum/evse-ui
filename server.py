@@ -2111,3 +2111,12 @@ def profits_page(evse_auth: str | None = Cookie(default=None)):
         return redirect
     html = _read_template("profits.html")
     return HTMLResponse(html)
+
+
+@app.get("/monthly")
+def monthly_page(evse_auth: str | None = Cookie(default=None)):
+    redirect = _check_auth(evse_auth)
+    if redirect:
+        return redirect
+    html = _read_template("monthly.html")
+    return HTMLResponse(html)
