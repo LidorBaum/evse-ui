@@ -4,6 +4,7 @@ __pycache__/
 *.zip
 .auth_secret
 .env
+host.local
 sessions_import.json
 sessions.json
 sessions.pre-payments.json

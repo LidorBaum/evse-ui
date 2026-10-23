@@ -74,9 +74,25 @@
       </div>
       <div class="bg-white dark:bg-gray-800 rounded-xl p-4 shadow-sm">
         <div class="text-xs font-medium text-gray-500 dark:text-gray-400 mb-2">Net · all time</div>
-        <div id="netProfit" class="text-2xl font-bold">₪0</div>
-        <div class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">Charged to neighbours, minus their electricity</div>
+        <div class="flex items-end justify-between gap-3">
+          <div>
+            <div id="netCost" class="text-lg font-bold text-amber-600 dark:text-amber-400">₪0</div>
+            <div class="text-[11px] text-gray-500 dark:text-gray-400">Net cost</div>
+          </div>
+          <div class="text-right">
+            <div id="netProfit" class="text-lg font-bold">₪0</div>
+            <div class="text-[11px] text-gray-500 dark:text-gray-400">Net</div>
+          </div>
+        </div>
       </div>
+    </div>
+
+    <div id="unpricedCard" class="hidden bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-4 shadow-sm mb-4">
+      <div class="flex items-center justify-between gap-3 mb-2">
+        <div class="text-sm font-semibold text-amber-800 dark:text-amber-200">Neighbours with no price</div>
+        <a href="/sessions" class="text-xs font-medium text-amber-700 dark:text-amber-300 underline">Open Sessions</a>
+      </div>
+      <div id="unpricedList"></div>
     </div>
 
     <div id="chartCard" class="bg-white dark:bg-gray-800 rounded-xl p-4 sm:p-5 shadow-sm mb-4">
@@ -164,6 +180,16 @@ function calcSessionCost(energyVal, startedAt, endedAt) {
   return clockEnergy * pricePerKwh * mult + nonClockEnergy * pricePerKwh;
 }
 
+function fmtDate(isoStr) {
+  if (!isoStr) return '?';
+  try {
+    return new Date(isoStr).toLocaleString('he-IL', {
+      timeZone: 'Asia/Jerusalem',
+      day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit'
+    });
+  } catch (e) { return isoStr; }
+}
+
 function getMonthKey(isoStr) {
   if (!isoStr) return null;
   const d = new Date(isoStr);
@@ -220,10 +246,13 @@ function buildMonths() {
     if (!key) continue;
     const f = sessionFigures(s);
     if (!byMonth.has(key)) {
-      byMonth.set(key, { key, lidor: emptyBucket(), neighbours: emptyBucket(), byUser: new Map() });
+      byMonth.set(key, { key, lidor: emptyBucket(), neighbours: emptyBucket(), byUser: new Map(), unpricedSessions: [] });
     }
     const row = byMonth.get(key);
     addTo(f.owner ? row.lidor : row.neighbours, f);
+    if (!f.owner && !f.hasPrice) {
+      row.unpricedSessions.push({ user: f.user, started_at: s.started_at, energy: f.energy, cost: f.cost });
+    }
     if (!f.owner) {
       if (!row.byUser.has(f.user)) row.byUser.set(f.user, emptyBucket());
       const u = row.byUser.get(f.user);
@@ -262,15 +291,22 @@ function bucketBlock(title, bucket, opts) {
   ];
   if (opts.charged) bits.push(statLine('Charged', money(bucket.charged)));
   if (opts.profit) bits.push(statLine('Profit', signedMoney(bucket.profit), profitClass(bucket.profit)));
-  const unpriced = bucket.unpriced
-    ? `<div class="text-[11px] text-amber-600 dark:text-amber-400">${bucket.unpriced} session${bucket.unpriced === 1 ? '' : 's'} with no price</div>`
-    : '';
   return `<div class="min-w-0">
     <div class="text-sm font-semibold text-gray-900 dark:text-white">${title}</div>
     <div class="text-[11px] text-gray-500 dark:text-gray-400 mb-2">${bucket.sessions} session${bucket.sessions === 1 ? '' : 's'} · ${bucket.kwh.toFixed(1)} kWh</div>
     <div class="space-y-1">${bits.join('')}</div>
-    ${unpriced}
   </div>`;
+}
+
+function unpricedSessionRows(list) {
+  return [...list].sort((a, b) => (b.started_at || '').localeCompare(a.started_at || '')).map((s) => `
+    <div class="flex items-center justify-between gap-3 py-1.5">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">${userDot(s.user)}<span class="text-sm font-medium text-gray-900 dark:text-white truncate">${esc(s.user)}</span></div>
+        <div class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${fmtDate(s.started_at)} · ${s.energy.toFixed(1)} kWh · cost ${money(s.cost)}</div>
+      </div>
+      <div class="text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0">No price</div>
+    </div>`).join('');
 }
 
 function toggleMonth(key) {
@@ -293,9 +329,20 @@ function render() {
   nbProfitEl.textContent = signedMoney(neighbours.profit);
   nbProfitEl.className = 'text-lg font-bold ' + profitClass(neighbours.profit);
 
+  document.getElementById('netCost').textContent = money(lidor.cost + neighbours.cost);
+
+  const unpriced = months.flatMap((m) => m.unpricedSessions.map((s) => ({ ...s, month: m.key })));
+  const unpricedCard = document.getElementById('unpricedCard');
+  if (unpriced.length) {
+    unpricedCard.classList.remove('hidden');
+    document.getElementById('unpricedList').innerHTML = unpricedSessionRows(unpriced);
+  } else {
+    unpricedCard.classList.add('hidden');
+    document.getElementById('unpricedList').innerHTML = '';
+  }
   const netEl = document.getElementById('netProfit');
   netEl.textContent = signedMoney(net);
-  netEl.className = 'text-2xl font-bold ' + profitClass(net);
+  netEl.className = 'text-lg font-bold ' + profitClass(net);
 
   const container = document.getElementById('monthsContainer');
   const empty = document.getElementById('emptyState');
@@ -313,13 +360,13 @@ function render() {
   container.innerHTML = months.map((m) => {
     const open = expanded.has(m.key);
     const monthNet = m.neighbours.profit;
+    const monthCost = m.lidor.cost + m.neighbours.cost;
     const people = [...m.byUser.values()].sort((a, b) => b.profit - a.profit);
     const peopleHtml = people.map((p) => `
       <div class="flex items-start justify-between gap-3 py-2 border-b border-gray-100 dark:border-gray-700 last:border-0">
         <div class="min-w-0">
           <div class="flex items-center gap-2">${userDot(p.user)}<span class="text-sm font-medium text-gray-900 dark:text-white truncate">${esc(p.user)}</span></div>
           <div class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${p.sessions} session${p.sessions === 1 ? '' : 's'} · ${p.kwh.toFixed(1)} kWh · cost ${money(p.cost)} · charged ${money(p.charged)}</div>
-          ${p.unpriced ? `<div class="text-[11px] text-amber-600 dark:text-amber-400">${p.unpriced} with no price</div>` : ''}
         </div>
         <div class="text-sm font-semibold shrink-0 ${profitClass(p.profit)}">${signedMoney(p.profit)}</div>
       </div>`).join('');
@@ -331,15 +378,22 @@ function render() {
           <span class="font-semibold text-gray-900 dark:text-white">${monthLabel(m.key)}</span>
           ${m.key === current ? '<span class="pill bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">This month</span>' : ''}
         </div>
-        <div class="text-right shrink-0">
-          <div class="text-sm font-semibold ${profitClass(monthNet)}">${signedMoney(monthNet)}</div>
-          <div class="text-[11px] text-gray-400 dark:text-gray-500">Net</div>
+        <div class="flex items-start gap-3 sm:gap-5 shrink-0">
+          <div class="text-right">
+            <div class="text-sm font-semibold text-amber-600 dark:text-amber-400">${money(monthCost)}</div>
+            <div class="text-[11px] text-gray-400 dark:text-gray-500">Net cost</div>
+          </div>
+          <div class="text-right">
+            <div class="text-sm font-semibold ${profitClass(monthNet)}">${signedMoney(monthNet)}</div>
+            <div class="text-[11px] text-gray-400 dark:text-gray-500">Net</div>
+          </div>
         </div>
       </button>
       <div class="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-gray-100 dark:border-gray-700 pt-3">
         ${bucketBlock('Lidor', m.lidor, { charged: false, profit: false })}
         ${bucketBlock('Neighbours', m.neighbours, { charged: true, profit: true })}
       </div>
+      ${m.unpricedSessions.length ? `<div class="px-4 pb-3 border-t border-amber-100 dark:border-amber-900/40">${unpricedSessionRows(m.unpricedSessions)}</div>` : ''}
       ${open && peopleHtml ? `<div class="px-4 pb-3 border-t border-gray-100 dark:border-gray-700">${peopleHtml}</div>` : ''}
     </section>`;
   }).join('');
