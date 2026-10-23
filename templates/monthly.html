@@ -87,13 +87,7 @@
       </div>
     </div>
 
-    <div id="unpricedCard" class="hidden bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-4 shadow-sm mb-4">
-      <div class="flex items-center justify-between gap-3 mb-2">
-        <div class="text-sm font-semibold text-amber-800 dark:text-amber-200">Neighbours with no price</div>
-        <a href="/sessions" class="text-xs font-medium text-amber-700 dark:text-amber-300 underline">Open Sessions</a>
-      </div>
-      <div id="unpricedList"></div>
-    </div>
+    <a id="unpricedLink" href="/sessions#unpriced" class="hidden mb-4 block rounded-xl px-4 py-3 text-sm font-medium text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800"></a>
 
     <div id="chartCard" class="bg-white dark:bg-gray-800 rounded-xl p-4 sm:p-5 shadow-sm mb-4">
       <div class="text-sm font-semibold text-gray-900 dark:text-white mb-3">Last 12 months</div>
@@ -180,16 +174,6 @@ function calcSessionCost(energyVal, startedAt, endedAt) {
   return clockEnergy * pricePerKwh * mult + nonClockEnergy * pricePerKwh;
 }
 
-function fmtDate(isoStr) {
-  if (!isoStr) return '?';
-  try {
-    return new Date(isoStr).toLocaleString('he-IL', {
-      timeZone: 'Asia/Jerusalem',
-      day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit'
-    });
-  } catch (e) { return isoStr; }
-}
-
 function getMonthKey(isoStr) {
   if (!isoStr) return null;
   const d = new Date(isoStr);
@@ -246,13 +230,10 @@ function buildMonths() {
     if (!key) continue;
     const f = sessionFigures(s);
     if (!byMonth.has(key)) {
-      byMonth.set(key, { key, lidor: emptyBucket(), neighbours: emptyBucket(), byUser: new Map(), unpricedSessions: [] });
+      byMonth.set(key, { key, lidor: emptyBucket(), neighbours: emptyBucket(), byUser: new Map() });
     }
     const row = byMonth.get(key);
     addTo(f.owner ? row.lidor : row.neighbours, f);
-    if (!f.owner && !f.hasPrice) {
-      row.unpricedSessions.push({ user: f.user, started_at: s.started_at, energy: f.energy, cost: f.cost });
-    }
     if (!f.owner) {
       if (!row.byUser.has(f.user)) row.byUser.set(f.user, emptyBucket());
       const u = row.byUser.get(f.user);
@@ -298,17 +279,6 @@ function bucketBlock(title, bucket, opts) {
   </div>`;
 }
 
-function unpricedSessionRows(list) {
-  return [...list].sort((a, b) => (b.started_at || '').localeCompare(a.started_at || '')).map((s) => `
-    <div class="flex items-center justify-between gap-3 py-1.5">
-      <div class="min-w-0">
-        <div class="flex items-center gap-2">${userDot(s.user)}<span class="text-sm font-medium text-gray-900 dark:text-white truncate">${esc(s.user)}</span></div>
-        <div class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${fmtDate(s.started_at)} · ${s.energy.toFixed(1)} kWh · cost ${money(s.cost)}</div>
-      </div>
-      <div class="text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0">No price</div>
-    </div>`).join('');
-}
-
 function toggleMonth(key) {
   if (expanded.has(key)) expanded.delete(key);
   else expanded.add(key);
@@ -331,14 +301,21 @@ function render() {
 
   document.getElementById('netCost').textContent = money(lidor.cost + neighbours.cost);
 
-  const unpriced = months.flatMap((m) => m.unpricedSessions.map((s) => ({ ...s, month: m.key })));
-  const unpricedCard = document.getElementById('unpricedCard');
-  if (unpriced.length) {
-    unpricedCard.classList.remove('hidden');
-    document.getElementById('unpricedList').innerHTML = unpricedSessionRows(unpriced);
+  const missing = allSessions.filter((s) => {
+    const f = sessionFigures(s);
+    return !f.owner && !f.hasPrice;
+  });
+  const unpricedLink = document.getElementById('unpricedLink');
+  if (missing.length) {
+    unpricedLink.classList.remove('hidden');
+    unpricedLink.href = missing.length === 1
+      ? '/sessions#unpriced-' + encodeURIComponent(missing[0].id)
+      : '/sessions#unpriced';
+    unpricedLink.textContent = missing.length === 1
+      ? '1 neighbour session has no price'
+      : missing.length + ' neighbour sessions have no price';
   } else {
-    unpricedCard.classList.add('hidden');
-    document.getElementById('unpricedList').innerHTML = '';
+    unpricedLink.classList.add('hidden');
   }
   const netEl = document.getElementById('netProfit');
   netEl.textContent = signedMoney(net);
@@ -393,7 +370,6 @@ function render() {
         ${bucketBlock('Lidor', m.lidor, { charged: false, profit: false })}
         ${bucketBlock('Neighbours', m.neighbours, { charged: true, profit: true })}
       </div>
-      ${m.unpricedSessions.length ? `<div class="px-4 pb-3 border-t border-amber-100 dark:border-amber-900/40">${unpricedSessionRows(m.unpricedSessions)}</div>` : ''}
       ${open && peopleHtml ? `<div class="px-4 pb-3 border-t border-gray-100 dark:border-gray-700">${peopleHtml}</div>` : ''}
     </section>`;
   }).join('');

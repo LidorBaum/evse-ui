@@ -26,6 +26,7 @@
       transform: scale(0.97);
       opacity: 0.9;
     }
+    #unpriced, .unpriced-row { scroll-margin-top: 5rem; }
   </style>
 </head>
 <body class="bg-gray-50 dark:bg-gray-900 min-h-screen transition-colors">
@@ -83,6 +84,11 @@
         <button onclick="toggleMonths()" id="monthsToggle" class="text-sm text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 font-medium">Show</button>
       </div>
       <div id="monthlyBreakdown" style="display:none;" class="mt-4"></div>
+    </div>
+
+    <div id="unpriced" class="hidden bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-5 shadow-sm mb-4">
+      <h2 class="text-lg font-semibold text-amber-800 dark:text-amber-200 mb-3">Neighbours with no price</h2>
+      <div id="unpricedList"></div>
     </div>
 
     <!-- All Sessions -->
@@ -1009,6 +1015,58 @@ async function applyFilter() {
   } catch(e) {}
 }
 
+function unpricedId(sessionId) {
+  return 'unpriced-' + sessionId;
+}
+
+async function loadUnpriced() {
+  const all = [];
+  let page = 1;
+  while (page <= 50) {
+    const r = await fetch('/api/sessions?page=' + page + '&page_size=200');
+    if (!r.ok) return;
+    const data = await r.json();
+    all.push(...(data.sessions || []));
+    if (!data.has_more) break;
+    page += 1;
+  }
+
+  const missing = all.filter((s) => {
+    const user = (s.meta && s.meta.user) ? s.meta.user : 'Unknown';
+    const price = s.meta ? s.meta.neighbor_price : null;
+    return user.trim().toLowerCase() !== 'lidor' && (price == null || price === '');
+  }).sort((a, b) => (b.started_at || '').localeCompare(a.started_at || ''));
+
+  const card = document.getElementById('unpriced');
+  if (!missing.length) {
+    card.classList.add('hidden');
+    document.getElementById('unpricedList').innerHTML = '';
+    return;
+  }
+
+  card.classList.remove('hidden');
+  document.getElementById('unpricedList').innerHTML = missing.map((s) => {
+    const user = (s.meta && s.meta.user) ? s.meta.user : 'Unknown';
+    const energy = getSessionEnergy(s);
+    const cost = calcSessionCost(energy, s.started_at, s.ended_at);
+    const safeUser = String(user).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const q = String(s.id).replace(/'/g, "\\'");
+    return `<div id="${unpricedId(s.id)}" class="unpriced-row flex items-center justify-between gap-3 py-2 border-b border-amber-100 dark:border-amber-900/40 last:border-0">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">${userDot(user)}<span class="text-sm font-medium text-gray-900 dark:text-white truncate">${safeUser}</span></div>
+        <div class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${fmtDate(s.started_at)} · ${energy.toFixed(1)} kWh · cost ₪${cost.toFixed(2)}</div>
+      </div>
+      <button type="button" onclick="openNeighborModal('${q}')" class="text-xs font-medium shrink-0 px-3 py-1.5 rounded-lg text-amber-800 dark:text-amber-200 bg-amber-100 dark:bg-amber-900/40">Set price</button>
+    </div>`;
+  }).join('');
+
+  const hash = decodeURIComponent(location.hash.replace(/^#/, ''));
+  const target = document.getElementById(hash);
+  if (target && (hash === 'unpriced' || hash.startsWith('unpriced-'))) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
 async function loadSessions(){
   try {
     const userParam = selectedUser ? '?user=' + encodeURIComponent(selectedUser) : '';
@@ -1035,6 +1093,7 @@ async function loadSessions(){
     if (summary.total_sessions === 0) {
       document.getElementById('stats').innerHTML = '<div class="text-gray-500 dark:text-gray-400">No sessions yet.</div>';
       document.getElementById('sessionsList').innerHTML = '<div class="text-gray-500 dark:text-gray-400">No sessions yet.</div>';
+      await loadUnpriced();
       return;
     }
 
@@ -1044,6 +1103,7 @@ async function loadSessions(){
     renderMonthlyBreakdown(summary.monthly || []);
     populateUserFilter(summary.users || []);
     renderSessionsList();
+    await loadUnpriced();
   } catch(e) {
     document.getElementById('loadingState').innerHTML = '<div class="text-center text-red-500">❌ Failed to load sessions.</div>';
   }

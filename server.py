@@ -1772,6 +1772,7 @@ def _build_status_message() -> str:
 
 _TELEGRAM_MENU_MARKUP = {
     "inline_keyboard": [
+        [{"text": "▶️ Start", "callback_data": "start"}],
         [{"text": "📊 Status", "callback_data": "status"}],
         [{"text": "📖 Help", "callback_data": "help"}],
         [{"text": "🔄 Update", "callback_data": "update"}],
@@ -1852,6 +1853,182 @@ def _schedule_evse_ui_restart():
     timer.start()
 
 
+# In-progress /start conversation for the configured chat.
+_start_wizard: dict = {}
+_START_WIZARD_TTL = 10 * 60
+_CHARGE_AMPS = list(range(6, 17))
+
+
+def _amps_kw(amps: int) -> str:
+    """Three-phase power at 230V per phase: 3 × 230V × amps."""
+    return f"{3 * amps * 230 / 1000:.1f}"
+
+
+def _can_start_charge() -> tuple[bool, str]:
+    """Charging can begin only while the plug is Connected Unlocked and idle."""
+    if last_mqtt_update <= 0 or time.time() - last_mqtt_update > 120:
+        return False, "No recent charger data, so I can't confirm the car is connected."
+    plug = str(latest_charge.get("plug_state") or "").strip()
+    if plug.lower() != "connected unlocked":
+        shown = html.escape(plug or "unknown")
+        return False, (
+            "Can't start.\n"
+            f"Plug is <b>{shown}</b>.\n"
+            "It has to be <b>Connected Unlocked</b>."
+        )
+    if current_session is not None or _get_current_energy() > 0:
+        return False, "Charging is already running."
+    return True, ""
+
+
+def _wizard_users() -> list[str]:
+    users = app_settings.get("users") or []
+    names = [str(u).strip() for u in users if str(u).strip()]
+    return names or ["User"]
+
+
+def _clear_start_wizard():
+    _start_wizard.clear()
+
+
+def _wizard_fresh() -> dict | None:
+    state = _start_wizard.get("state")
+    if not state:
+        return None
+    if time.time() - state.get("at", 0) > _START_WIZARD_TTL:
+        _clear_start_wizard()
+        return None
+    return state
+
+
+def _user_keyboard() -> dict:
+    rows = []
+    row = []
+    for i, name in enumerate(_wizard_users()):
+        row.append({"text": name, "callback_data": f"su:{i}"})
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([{"text": "Cancel", "callback_data": "sx"}])
+    return {"inline_keyboard": rows}
+
+
+def _amps_keyboard() -> dict:
+    rows = []
+    row = []
+    for amps in _CHARGE_AMPS:
+        row.append({"text": f"{amps}A · {_amps_kw(amps)} kW", "callback_data": f"sa:{amps}"})
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([{"text": "Cancel", "callback_data": "sx"}])
+    return {"inline_keyboard": rows}
+
+
+def _begin_start_wizard():
+    ok, reason = _can_start_charge()
+    if not ok:
+        _clear_start_wizard()
+        return reason, _TELEGRAM_MENU_MARKUP
+    _start_wizard["state"] = {"step": "user", "at": time.time()}
+    return "Who is charging?", _user_keyboard()
+
+
+def _wizard_pick_user(index: int):
+    ok, reason = _can_start_charge()
+    if not ok:
+        _clear_start_wizard()
+        return reason, _TELEGRAM_MENU_MARKUP
+    users = _wizard_users()
+    if index < 0 or index >= len(users):
+        return "Pick a user from the buttons.", _user_keyboard()
+    user = users[index]
+    _start_wizard["state"] = {"step": "amps", "user": user, "at": time.time()}
+    return (
+        f"Charge rate for <b>{html.escape(user)}</b>?\n"
+        "The charger sets amps. Three-phase, 6A is 4.1 kW and 16A is 11.0 kW.",
+        _amps_keyboard(),
+    )
+
+
+def _wizard_pick_amps(amps: int):
+    state = _wizard_fresh()
+    if not state or state.get("step") != "amps" or not state.get("user"):
+        return _begin_start_wizard()
+    if amps not in _CHARGE_AMPS:
+        return "Pick a rate from 6A to 16A.", _amps_keyboard()
+    ok, reason = _can_start_charge()
+    if not ok:
+        _clear_start_wizard()
+        return reason, _TELEGRAM_MENU_MARKUP
+    user = state["user"]
+    _clear_start_wizard()
+    try:
+        _start_charging(user, amps)
+    except Exception as e:
+        return f"❌ <b>Start failed</b>\n{html.escape(str(e))}", _TELEGRAM_MENU_MARKUP
+    return (
+        f"▶️ Starting for <b>{html.escape(user)}</b> at <b>{amps}A</b> ({_amps_kw(amps)} kW).",
+        _TELEGRAM_MENU_MARKUP,
+    )
+
+
+def _handle_start_wizard(cmd: str):
+    """Continue a /start conversation. Returns a reply, or None if this text is not part of it."""
+    if cmd in ("/cancel", "cancel", "sx"):
+        if _wizard_fresh():
+            _clear_start_wizard()
+            return "Start cancelled.", _TELEGRAM_MENU_MARKUP
+        return None
+
+    if cmd in ("/status", "status", "/help", "help", "/update", "update"):
+        _clear_start_wizard()
+        return None
+
+    if cmd in ("/start", "start"):
+        return _begin_start_wizard()
+
+    if cmd.startswith("su:"):
+        try:
+            index = int(cmd.split(":", 1)[1])
+        except ValueError:
+            return "Pick a user from the buttons.", _user_keyboard()
+        return _wizard_pick_user(index)
+
+    if cmd.startswith("sa:"):
+        try:
+            amps = int(cmd.split(":", 1)[1])
+        except ValueError:
+            return "Pick a rate from the buttons.", _amps_keyboard()
+        return _wizard_pick_amps(amps)
+
+    state = _wizard_fresh()
+    if not state or cmd.startswith("/"):
+        if cmd.startswith("/") and state:
+            _clear_start_wizard()
+        return None
+
+    if state.get("step") == "user":
+        wanted = cmd.strip().lower()
+        for i, name in enumerate(_wizard_users()):
+            if name.lower() == wanted:
+                return _wizard_pick_user(i)
+        return "Pick a user from the buttons.", _user_keyboard()
+
+    if state.get("step") == "amps":
+        try:
+            amps = int(cmd)
+        except ValueError:
+            return "Pick a rate from the buttons, or send an amp value from 6 to 16.", _amps_keyboard()
+        return _wizard_pick_amps(amps)
+
+    return None
+
+
 def _telegram_update() -> str:
     ok, detail, changed = _pull_main()
     if not ok:
@@ -1870,6 +2047,10 @@ def _handle_telegram_command(text: str):
     if "@" in cmd:
         cmd = cmd.split("@")[0]
 
+    wizard = _handle_start_wizard(cmd)
+    if wizard:
+        return wizard
+
     if cmd in ("/status", "status"):
         return _build_status_message(), _TELEGRAM_MENU_MARKUP
 
@@ -1880,8 +2061,10 @@ def _handle_telegram_command(text: str):
         return (
             "📖 <b>Available Commands</b>\n"
             "\n"
+            "<b>/start</b> - Start charging (who, then rate). Car must be Connected Unlocked\n"
             "<b>/status</b> - Charger state, session info, monthly stats\n"
             "<b>/update</b> - Pull main and restart evse-ui\n"
+            "<b>/cancel</b> - Cancel a start in progress\n"
             "<b>/help</b> - Show this message\n"
             "\n"
             "Or just tap the buttons below 👇"
@@ -2000,8 +2183,10 @@ def _register_telegram_commands():
         import urllib.request
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/setMyCommands"
         commands = json.dumps({"commands": [
+            {"command": "start", "description": "Start charging: who, then rate"},
             {"command": "status", "description": "Charger state, session info, monthly stats"},
             {"command": "update", "description": "Pull main and restart evse-ui"},
+            {"command": "cancel", "description": "Cancel a start in progress"},
             {"command": "help", "description": "Show available commands"},
         ]}).encode()
         req = urllib.request.Request(url, data=commands, headers={"Content-Type": "application/json"})
@@ -2067,18 +2252,24 @@ def api_start():
     return api_start_for("Unknown")
 
 
-@app.post("/api/start_for/{user}")
-def api_start_for(user: str):
+def _start_charging(user: str, amps: int | None = None) -> int:
+    """Record who is charging and send start at the given amps."""
     global app_settings
-    # Save the user to settings (persisted to disk)
     app_settings["selected_user"] = user
     _save_settings(app_settings)
 
-    # use last known amps from config; fallback to 16
-    amps = latest_config.get("charge_amps") or 16
-    payload = json.dumps({"charge_state": 1, "charge_amps": int(amps)})
+    if amps is None:
+        amps = latest_config.get("charge_amps") or 16
+    amps = int(amps)
+    payload = json.dumps({"charge_state": 1, "charge_amps": amps})
     publish(payload)
     _schedule_command_verify("start")
+    return amps
+
+
+@app.post("/api/start_for/{user}")
+def api_start_for(user: str):
+    amps = _start_charging(user)
     return {"ok": True, "amps": amps, "user": user}
 
 
