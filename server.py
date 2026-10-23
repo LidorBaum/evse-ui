@@ -297,6 +297,10 @@ async def _notify_telegram_service_up():
 
 latest_charge: dict = {}
 latest_config: dict = {}
+# Last charge packet that included a plug state. A config/availability message
+# refreshes last_mqtt_update without this, and a bad payload must not wipe it.
+_CHARGE_CACHE_FILE = os.getenv("CHARGE_CACHE_FILE", "/tmp/evse-ui-charge.json")
+_charge_cache: dict = {}
 availability: str = "unknown"
 last_mqtt_update: float = 0.0  # timestamp of last MQTT message received
 _last_known_amps: int | None = None  # Track amps for change notifications
@@ -857,10 +861,13 @@ def on_message(client, userdata, msg):
         availability = payload.strip()
     elif topic.endswith("/state/charge"):
         try:
-            latest_charge = json.loads(payload)
+            parsed = json.loads(payload)
         except Exception:
-            latest_charge = {"raw": payload}
-        _update_sessions_from_charge(latest_charge)
+            parsed = None
+        if isinstance(parsed, dict):
+            latest_charge = parsed
+            _remember_charge(latest_charge)
+            _update_sessions_from_charge(latest_charge)
         
         # Check for errors and send Telegram notification
         error_details = latest_charge.get("error_details", "")
@@ -923,6 +930,8 @@ def api_watchdog_alert(body: dict):
 
 @app.get("/api/state")
 def api_state():
+    if isinstance(latest_charge, dict):
+        _remember_charge(latest_charge)
     return {
         "availability": availability,
         "charge": latest_charge,
@@ -1864,19 +1873,90 @@ def _amps_kw(amps: int) -> str:
     return f"{3 * amps * 230 / 1000:.1f}"
 
 
+def _plug_text(value) -> str:
+    return " ".join(str(value or "").replace("_", " ").split()).casefold()
+
+
+def _is_connected_unlocked(value) -> bool:
+    # evseMQTT plug index 2 is "Connected Unlocked".
+    if isinstance(value, int) and value == 2:
+        return True
+    return _plug_text(value) == "connected unlocked"
+
+
+def _plug_value(charge: dict):
+    if not isinstance(charge, dict):
+        return None
+    for key in ("plug_state", "plugState", "PlugState", "plug"):
+        if key in charge and charge.get(key) not in (None, ""):
+            return charge.get(key)
+    for value in charge.values():
+        if isinstance(value, str) and _is_connected_unlocked(value):
+            return value
+    return None
+
+
+def _remember_charge(charge: dict):
+    """Keep the latest plug reading, including for other processes of this app."""
+    global _charge_cache
+    plug = _plug_value(charge)
+    if plug in (None, ""):
+        return
+    cached = {
+        "plug_state": plug,
+        "output_state": charge.get("output_state"),
+        "current_energy": charge.get("current_energy"),
+        "ts": time.time(),
+    }
+    _charge_cache = cached
+    try:
+        with open(_CHARGE_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(cached, f)
+    except Exception:
+        pass
+
+
+def _cached_charge() -> dict:
+    if _charge_cache and time.time() - float(_charge_cache.get("ts") or 0) < 120:
+        return _charge_cache
+    try:
+        with open(_CHARGE_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    if time.time() - float(data.get("ts") or 0) > 120:
+        return {}
+    return data
+
+
+def _charge_for_start() -> dict:
+    """Prefer the in-memory packet, then the last reading that actually had a plug."""
+    if isinstance(latest_charge, dict) and _plug_value(latest_charge) not in (None, ""):
+        return latest_charge
+    return _cached_charge() or (latest_charge if isinstance(latest_charge, dict) else {})
+
+
 def _can_start_charge() -> tuple[bool, str]:
     """Charging can begin only while the plug is Connected Unlocked and idle."""
-    if last_mqtt_update <= 0 or time.time() - last_mqtt_update > 120:
+    charge = _charge_for_start()
+    seen_at = float(charge.get("ts") or 0) or last_mqtt_update
+    if seen_at <= 0 or time.time() - seen_at > 120:
         return False, "No recent charger data, so I can't confirm the car is connected."
-    plug = str(latest_charge.get("plug_state") or "").strip()
-    if plug.lower() != "connected unlocked":
-        shown = html.escape(plug or "unknown")
+    plug = _plug_value(charge)
+    if not _is_connected_unlocked(plug):
+        shown = html.escape(str(plug).strip() if plug not in (None, "") else "not reported yet")
         return False, (
             "Can't start.\n"
             f"Plug is <b>{shown}</b>.\n"
             "It has to be <b>Connected Unlocked</b>."
         )
-    if current_session is not None or _get_current_energy() > 0:
+    try:
+        energy = float(charge.get("current_energy") or 0)
+    except (TypeError, ValueError):
+        energy = 0
+    if current_session is not None or _get_current_energy() > 0 or energy > 0:
         return False, "Charging is already running."
     return True, ""
 
