@@ -1774,8 +1774,92 @@ _TELEGRAM_MENU_MARKUP = {
     "inline_keyboard": [
         [{"text": "📊 Status", "callback_data": "status"}],
         [{"text": "📖 Help", "callback_data": "help"}],
+        [{"text": "🔄 Update", "callback_data": "update"}],
     ]
 }
+
+REPO_DIR = Path(__file__).resolve().parent
+
+
+def _clip(text: str, limit: int = 500) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…"
+
+
+def _git_output(args: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return subprocess.run(
+        args,
+        cwd=REPO_DIR,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=env,
+    )
+
+
+def _pull_main() -> tuple[bool, str, bool]:
+    """Fast-forward the checkout to origin/main.
+
+    Returns (ok, message, changed).
+    """
+    try:
+        before = _git_output(["git", "rev-parse", "--short", "HEAD"], timeout=15)
+        if before.returncode != 0:
+            return False, html.escape(_clip(before.stderr or before.stdout or "git rev-parse failed")), False
+        old = before.stdout.strip()
+        pull = _git_output(["git", "pull", "--ff-only", "origin", "main"])
+        if pull.returncode != 0:
+            err = pull.stderr or pull.stdout or "git pull failed"
+            return False, html.escape(_clip(err)), False
+        after = _git_output(["git", "rev-parse", "--short", "HEAD"], timeout=15)
+        new = after.stdout.strip() if after.returncode == 0 else old
+        if old == new:
+            return True, f"Already on <code>{html.escape(new)}</code>.", False
+        return True, f"<code>{html.escape(old)}</code> → <code>{html.escape(new)}</code>", True
+    except subprocess.TimeoutExpired:
+        return False, "git timed out", False
+    except Exception as e:
+        return False, html.escape(str(e)), False
+
+
+def _schedule_evse_ui_restart():
+    """Restart after the Telegram reply has been sent. Failure is reported back."""
+    def _restart():
+        try:
+            result = subprocess.run(
+                ["sudo", "-n", "systemctl", "restart", "evse-ui"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except Exception as e:
+            _send_telegram(f"⚠️ <b>Restart failed</b>\n{html.escape(str(e))}")
+            return
+        if result.returncode != 0:
+            err = result.stderr or result.stdout or "systemctl restart evse-ui failed"
+            _send_telegram(
+                "⚠️ <b>Restart failed</b>\n"
+                f"<code>{html.escape(_clip(err))}</code>\n"
+                "The Pi user needs passwordless sudo for <code>systemctl restart evse-ui</code>."
+            )
+
+    timer = threading.Timer(2.0, _restart)
+    timer.daemon = True
+    timer.start()
+
+
+def _telegram_update() -> str:
+    ok, detail, changed = _pull_main()
+    if not ok:
+        return f"❌ <b>Update failed</b>\n{detail}"
+    if not changed:
+        return f"✅ <b>Up to date</b>\n{detail}"
+    _schedule_evse_ui_restart()
+    return f"🔄 <b>Updating</b>\n{detail}\nRestarting evse-ui…"
 
 
 def _handle_telegram_command(text: str):
@@ -1789,11 +1873,15 @@ def _handle_telegram_command(text: str):
     if cmd in ("/status", "status"):
         return _build_status_message(), _TELEGRAM_MENU_MARKUP
 
+    if cmd in ("/update", "update"):
+        return _telegram_update(), _TELEGRAM_MENU_MARKUP
+
     if cmd in ("/help", "help"):
         return (
             "📖 <b>Available Commands</b>\n"
             "\n"
             "<b>/status</b> - Charger state, session info, monthly stats\n"
+            "<b>/update</b> - Pull main and restart evse-ui\n"
             "<b>/help</b> - Show this message\n"
             "\n"
             "Or just tap the buttons below 👇"
@@ -1913,6 +2001,7 @@ def _register_telegram_commands():
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/setMyCommands"
         commands = json.dumps({"commands": [
             {"command": "status", "description": "Charger state, session info, monthly stats"},
+            {"command": "update", "description": "Pull main and restart evse-ui"},
             {"command": "help", "description": "Show available commands"},
         ]}).encode()
         req = urllib.request.Request(url, data=commands, headers={"Content-Type": "application/json"})
