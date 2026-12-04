@@ -815,9 +815,11 @@ def _update_sessions_from_charge(charge: dict):
 
             user = current_session.get("meta", {}).get("user", "Unknown")
             started_at = current_session.get("started_at", ts)
-            sessions.append(current_session)
-            # Final sample at session end
-            _append_sample(current_session["id"], _make_sample(charge, ts))
+            if start_amt is not None and amount_val == start_amt:
+                _delete_samples(current_session["id"])
+            else:
+                sessions.append(current_session)
+                _append_sample(current_session["id"], _make_sample(charge, ts))
             _last_sample_ts = None
             current_session = None
             _save_sessions()
@@ -2376,6 +2378,7 @@ _PARTIALS = {
     "{{NAV_BUTTON_RIGHT}}": "_nav_button_right.html",
     "{{ACTION_SHEET}}": "_action_sheet.html",
     "{{USER_COLORS}}": "_user_colors.html",
+    "{{NEIGHBOR_PRICING}}": "_neighbor_pricing.html",
 }
 
 

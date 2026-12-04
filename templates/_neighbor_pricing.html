@@ -1,0 +1,12 @@
+<script>
+function isOwner(user) {
+  return String(user || '').trim().toLowerCase() === 'lidor';
+}
+
+function needsNeighborPrice(session) {
+  const { user, neighbor_price } = session.meta || {};
+  const name = String(user || '').trim().toLowerCase();
+  return name !== '' && name !== 'unknown' && name !== 'unknown (offline)' &&
+    !isOwner(name) && (neighbor_price == null || neighbor_price === '');
+}
+</script>

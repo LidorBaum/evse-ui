@@ -152,6 +152,7 @@
   {{ACTION_SHEET}}
 
   {{USER_COLORS}}
+  {{NEIGHBOR_PRICING}}
 
   <!-- User Switch Modal -->
   <div id="userModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
@@ -249,7 +250,7 @@ async function ensureNeighborRates() {
 }
 
 async function openNeighborModal(sessionId) {
-  const s = loadedSessions.find(x => x.id === sessionId);
+  const s = loadedSessions.find(x => x.id === sessionId) || unpricedSessions.find(x => x.id === sessionId);
   if (!s) return;
   const meta = s.meta || {};
   const energyVal = getSessionEnergy(s);
@@ -499,6 +500,7 @@ let pricePerKwh = 0;
 let clockSettings = { clock_start: '23:00', clock_end: '07:00' };
 let clockDiscountPercent = 20;
 let loadedSessions = [];  // Only the sessions loaded so far (paginated)
+let unpricedSessions = [];
 let selectedUser = '';
 let mainChart = null;
 let currentChartView = 'cost';
@@ -1031,21 +1033,18 @@ async function loadUnpriced() {
     page += 1;
   }
 
-  const missing = all.filter((s) => {
-    const user = (s.meta && s.meta.user) ? s.meta.user : 'Unknown';
-    const price = s.meta ? s.meta.neighbor_price : null;
-    return user.trim().toLowerCase() !== 'lidor' && (price == null || price === '');
-  }).sort((a, b) => (b.started_at || '').localeCompare(a.started_at || ''));
+  unpricedSessions = all.filter(needsNeighborPrice)
+    .sort((a, b) => (b.started_at || '').localeCompare(a.started_at || ''));
 
   const card = document.getElementById('unpriced');
-  if (!missing.length) {
+  if (!unpricedSessions.length) {
     card.classList.add('hidden');
     document.getElementById('unpricedList').innerHTML = '';
     return;
   }
 
   card.classList.remove('hidden');
-  document.getElementById('unpricedList').innerHTML = missing.map((s) => {
+  document.getElementById('unpricedList').innerHTML = unpricedSessions.map((s) => {
     const user = (s.meta && s.meta.user) ? s.meta.user : 'Unknown';
     const energy = getSessionEnergy(s);
     const cost = calcSessionCost(energy, s.started_at, s.ended_at);

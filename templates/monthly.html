@@ -102,10 +102,9 @@
   </main>
 
   {{USER_COLORS}}
+  {{NEIGHBOR_PRICING}}
 
 <script>
-const OWNER = 'Lidor';
-
 let pricePerKwh = 0.64;
 let clockDiscountPercent = 20;
 let clockSettings = { clock_start: '23:00', clock_end: '07:00' };
@@ -195,10 +194,6 @@ function thisMonthKey() {
   return getMonthKey(new Date().toISOString());
 }
 
-function isOwner(user) {
-  return String(user || '').trim().toLowerCase() === OWNER.toLowerCase();
-}
-
 function sessionFigures(s) {
   const energy = getSessionEnergy(s);
   const ended = s.ended_at || new Date().toISOString();
@@ -207,7 +202,7 @@ function sessionFigures(s) {
   const hasPrice = meta.neighbor_price != null && meta.neighbor_price !== '';
   const charged = hasPrice ? (Number(meta.neighbor_price) || 0) : 0;
   const user = meta.user || 'Unknown';
-  return { energy, cost, charged, hasPrice, profit: charged - cost, user, owner: isOwner(user) };
+  return { energy, cost, charged, needsPrice: needsNeighborPrice(s), profit: charged - cost, user, owner: isOwner(user) };
 }
 
 function emptyBucket() {
@@ -220,7 +215,7 @@ function addTo(bucket, f) {
   bucket.charged += f.charged;
   bucket.profit += f.profit;
   bucket.sessions += 1;
-  if (!f.owner && !f.hasPrice) bucket.unpriced += 1;
+  if (f.needsPrice) bucket.unpriced += 1;
 }
 
 function buildMonths() {
@@ -251,8 +246,6 @@ function sumBuckets(months, side) {
       cost: m[side].cost,
       charged: m[side].charged,
       profit: m[side].profit,
-      owner: side === 'lidor',
-      hasPrice: true,
     });
     acc.unpriced += m[side].unpriced;
     return acc;
@@ -301,10 +294,7 @@ function render() {
 
   document.getElementById('netCost').textContent = money(lidor.cost + neighbours.cost);
 
-  const missing = allSessions.filter((s) => {
-    const f = sessionFigures(s);
-    return !f.owner && !f.hasPrice;
-  });
+  const missing = allSessions.filter(needsNeighborPrice);
   const unpricedLink = document.getElementById('unpricedLink');
   if (missing.length) {
     unpricedLink.classList.remove('hidden');
