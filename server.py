@@ -8,7 +8,7 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -17,6 +17,7 @@ load_dotenv()
 from fastapi import Cookie, FastAPI, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from paho.mqtt import client as mqtt
+from monthly import monthly_report
 
 # ---- Auth config ----
 AUTH_PIN = os.getenv("AUTH_PIN", "1234")
@@ -980,6 +981,18 @@ def _get_session_energy(s: dict) -> float:
     if start_a is not None and end_a is not None:
         return max(0.0, float(end_a) - float(start_a))
     return 0.0
+
+
+@app.get("/api/monthly")
+def api_monthly(through: date | None = None):
+    with _sessions_lock:
+        items = sessions[-MAX_SESSIONS:] + ([current_session] if current_session else [])
+        rows = []
+        for session in reversed(items):
+            meta = session.get("meta") or {}
+            rows.append((session.get("id"), session.get("started_at"), session.get("ended_at"),
+                         _get_session_energy(session), meta.get("user") or "Unknown", meta.get("neighbor_price")))
+    return monthly_report(rows, app_settings.copy(), through)
 
 
 @app.get("/api/sessions/summary")

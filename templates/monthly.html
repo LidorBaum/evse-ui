@@ -5,11 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📅</text></svg>">
   <title>Monthly - MG4 Charger</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script>
-    tailwind.config = { darkMode: 'class' }
-  </script>
+  <script async src="https://cdn.tailwindcss.com" onload="tailwind.config = { darkMode: 'class' }"></script>
+  <script defer id="chartLibrary" src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script>
     if (localStorage.getItem('darkMode') !== 'false') {
       document.documentElement.classList.add('dark');
@@ -17,6 +14,7 @@
   </script>
   <style>
     body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    [hidden] { display: none !important; }
     button {
       transition: transform 0.1s ease, opacity 0.1s ease, background-color 0.15s ease;
     }
@@ -87,30 +85,29 @@
       </div>
     </div>
 
-    <a id="unpricedLink" href="/sessions#unpriced" class="hidden mb-4 block rounded-xl px-4 py-3 text-sm font-medium text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800"></a>
+    <a id="unpricedLink" hidden href="/sessions#unpriced" class="mb-4 block rounded-xl px-4 py-3 text-sm font-medium text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800"></a>
 
     <div id="chartCard" class="bg-white dark:bg-gray-800 rounded-xl p-4 sm:p-5 shadow-sm mb-4">
       <div class="text-sm font-semibold text-gray-900 dark:text-white mb-3">Last 12 months</div>
-      <div class="h-56 sm:h-64"><canvas id="monthChart"></canvas></div>
+      <p id="chartError" hidden class="text-sm text-gray-500">Chart unavailable.</p>
+      <div class="relative h-56 sm:h-64"><canvas id="monthChart"></canvas></div>
     </div>
 
-    <div id="emptyState" class="hidden bg-white dark:bg-gray-800 rounded-xl p-10 shadow-sm text-center text-gray-500 dark:text-gray-400">
+    <div id="emptyState" hidden class="bg-white dark:bg-gray-800 rounded-xl p-10 shadow-sm text-center text-gray-500 dark:text-gray-400">
       No sessions yet.
     </div>
 
     <div id="monthsContainer" class="space-y-3"></div>
+    <button id="olderMonths" type="button" hidden onclick="loadOlderMonths()" class="w-full mt-3 py-3 rounded-xl font-medium text-emerald-700 dark:text-emerald-400 bg-white dark:bg-gray-800 shadow-sm">Load older months</button>
   </main>
 
   {{USER_COLORS}}
-  {{NEIGHBOR_PRICING}}
 
 <script>
-let pricePerKwh = 0.64;
-let clockDiscountPercent = 20;
-let clockSettings = { clock_start: '23:00', clock_end: '07:00' };
-let allSessions = [];
-const expanded = new Set();
+let chartMonths = [];
 let monthChart = null;
+let currentMonth;
+let olderMonth;
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({
@@ -135,51 +132,6 @@ function profitClass(v) {
   return 'text-gray-900 dark:text-white';
 }
 
-function getSessionEnergy(s) {
-  if (s.session_energy_kwh != null) return s.session_energy_kwh;
-  if (s.end_amount_kwh != null && s.start_amount_kwh != null) {
-    return Math.max(0, s.end_amount_kwh - s.start_amount_kwh);
-  }
-  return 0;
-}
-
-function isMinuteInClock(minute) {
-  const [sh, sm] = clockSettings.clock_start.split(':').map(Number);
-  const [eh, em] = clockSettings.clock_end.split(':').map(Number);
-  const sM = sh * 60 + sm, eM = eh * 60 + em;
-  if (sM <= eM) return minute >= sM && minute < eM;
-  return minute >= sM || minute < eM;
-}
-
-function calcSessionCost(energyVal, startedAt, endedAt) {
-  if (!energyVal || energyVal <= 0) return 0;
-  if (!startedAt || !endedAt) return energyVal * pricePerKwh;
-  const start = new Date(startedAt);
-  const end = new Date(endedAt);
-  const totalMins = Math.max(1, Math.round((end - start) / 60000));
-  let clockMins = 0;
-  const step = Math.max(1, Math.floor(totalMins / 100));
-  for (let i = 0; i < totalMins; i += step) {
-    const t = new Date(start.getTime() + i * 60000);
-    const jt = new Date(t.toLocaleString('en-US', { timeZone: 'Asia/Jerusalem' }));
-    const mod = jt.getHours() * 60 + jt.getMinutes();
-    if (isMinuteInClock(mod)) clockMins += step;
-  }
-  clockMins = Math.min(clockMins, totalMins);
-  const nonClockMins = totalMins - clockMins;
-  const clockEnergy = energyVal * (clockMins / totalMins);
-  const nonClockEnergy = energyVal * (nonClockMins / totalMins);
-  const mult = 1 - (clockDiscountPercent / 100);
-  return clockEnergy * pricePerKwh * mult + nonClockEnergy * pricePerKwh;
-}
-
-function getMonthKey(isoStr) {
-  if (!isoStr) return null;
-  const d = new Date(isoStr);
-  const jt = new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Jerusalem' }));
-  return jt.getFullYear() + '-' + String(jt.getMonth() + 1).padStart(2, '0');
-}
-
 function monthLabel(key) {
   const [y, m] = key.split('-').map(Number);
   return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
@@ -188,68 +140,6 @@ function monthLabel(key) {
 function shortMonth(key) {
   const [y, m] = key.split('-').map(Number);
   return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
-}
-
-function thisMonthKey() {
-  return getMonthKey(new Date().toISOString());
-}
-
-function sessionFigures(s) {
-  const energy = getSessionEnergy(s);
-  const ended = s.ended_at || new Date().toISOString();
-  const cost = calcSessionCost(energy, s.started_at, ended);
-  const meta = s.meta || {};
-  const hasPrice = meta.neighbor_price != null && meta.neighbor_price !== '';
-  const charged = hasPrice ? (Number(meta.neighbor_price) || 0) : 0;
-  const user = meta.user || 'Unknown';
-  return { energy, cost, charged, needsPrice: needsNeighborPrice(s), profit: charged - cost, user, owner: isOwner(user) };
-}
-
-function emptyBucket() {
-  return { kwh: 0, cost: 0, charged: 0, profit: 0, sessions: 0, unpriced: 0 };
-}
-
-function addTo(bucket, f) {
-  bucket.kwh += f.energy;
-  bucket.cost += f.cost;
-  bucket.charged += f.charged;
-  bucket.profit += f.profit;
-  bucket.sessions += 1;
-  if (f.needsPrice) bucket.unpriced += 1;
-}
-
-function buildMonths() {
-  const byMonth = new Map();
-  for (const s of allSessions) {
-    const key = getMonthKey(s.started_at);
-    if (!key) continue;
-    const f = sessionFigures(s);
-    if (!byMonth.has(key)) {
-      byMonth.set(key, { key, lidor: emptyBucket(), neighbours: emptyBucket(), byUser: new Map() });
-    }
-    const row = byMonth.get(key);
-    addTo(f.owner ? row.lidor : row.neighbours, f);
-    if (!f.owner) {
-      if (!row.byUser.has(f.user)) row.byUser.set(f.user, emptyBucket());
-      const u = row.byUser.get(f.user);
-      addTo(u, f);
-      u.user = f.user;
-    }
-  }
-  return [...byMonth.values()].sort((a, b) => b.key.localeCompare(a.key));
-}
-
-function sumBuckets(months, side) {
-  return months.reduce((acc, m) => {
-    addTo(acc, {
-      energy: m[side].kwh,
-      cost: m[side].cost,
-      charged: m[side].charged,
-      profit: m[side].profit,
-    });
-    acc.unpriced += m[side].unpriced;
-    return acc;
-  }, emptyBucket());
 }
 
 function statLine(label, value, valueClass) {
@@ -272,16 +162,15 @@ function bucketBlock(title, bucket, opts) {
   </div>`;
 }
 
-function toggleMonth(key) {
-  if (expanded.has(key)) expanded.delete(key);
-  else expanded.add(key);
-  render();
+function toggleMonth(button) {
+  const panel = document.getElementById(button.getAttribute('aria-controls'));
+  panel.hidden = !panel.hidden;
+  button.setAttribute('aria-expanded', String(!panel.hidden));
+  button.querySelector('svg').classList.toggle('rotate-90', !panel.hidden);
 }
 
-function render() {
-  const months = buildMonths();
-  const lidor = sumBuckets(months, 'lidor');
-  const neighbours = sumBuckets(months, 'neighbours');
+function renderOverview({ totals, missing }) {
+  const { lidor, neighbours } = totals;
   const net = neighbours.profit;
 
   document.getElementById('lidorCost').textContent = money(lidor.cost);
@@ -294,85 +183,65 @@ function render() {
 
   document.getElementById('netCost').textContent = money(lidor.cost + neighbours.cost);
 
-  const missing = allSessions.filter(needsNeighborPrice);
   const unpricedLink = document.getElementById('unpricedLink');
-  if (missing.length) {
-    unpricedLink.classList.remove('hidden');
-    unpricedLink.href = missing.length === 1
-      ? '/sessions#unpriced-' + encodeURIComponent(missing[0].id)
+  unpricedLink.hidden = !missing.count;
+  if (missing.count) {
+    unpricedLink.href = missing.count === 1
+      ? '/sessions#unpriced-' + encodeURIComponent(missing.id)
       : '/sessions#unpriced';
-    unpricedLink.textContent = missing.length === 1
+    unpricedLink.textContent = missing.count === 1
       ? '1 neighbour session has no price'
-      : missing.length + ' neighbour sessions have no price';
-  } else {
-    unpricedLink.classList.add('hidden');
+      : missing.count + ' neighbour sessions have no price';
   }
   const netEl = document.getElementById('netProfit');
   netEl.textContent = signedMoney(net);
   netEl.className = 'text-lg font-bold ' + profitClass(net);
-
-  const container = document.getElementById('monthsContainer');
-  const empty = document.getElementById('emptyState');
-  const chartCard = document.getElementById('chartCard');
-  if (!months.length) {
-    container.innerHTML = '';
-    empty.classList.remove('hidden');
-    chartCard.classList.add('hidden');
-    return;
-  }
-  empty.classList.add('hidden');
-  chartCard.classList.remove('hidden');
-
-  const current = thisMonthKey();
-  container.innerHTML = months.map((m) => {
-    const open = expanded.has(m.key);
-    const monthNet = m.neighbours.profit;
-    const monthCost = m.lidor.cost + m.neighbours.cost;
-    const people = [...m.byUser.values()].sort((a, b) => b.profit - a.profit);
-    const peopleHtml = people.map((p) => `
-      <div class="flex items-start justify-between gap-3 py-2 border-b border-gray-100 dark:border-gray-700 last:border-0">
-        <div class="min-w-0">
-          <div class="flex items-center gap-2">${userDot(p.user)}<span class="text-sm font-medium text-gray-900 dark:text-white truncate">${esc(p.user)}</span></div>
-          <div class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${p.sessions} session${p.sessions === 1 ? '' : 's'} · ${p.kwh.toFixed(1)} kWh · cost ${money(p.cost)} · charged ${money(p.charged)}</div>
-        </div>
-        <div class="text-sm font-semibold shrink-0 ${profitClass(p.profit)}">${signedMoney(p.profit)}</div>
-      </div>`).join('');
-
-    return `<section class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
-      <button type="button" onclick="toggleMonth('${m.key}')" class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-gray-50 dark:hover:bg-gray-700/50 transition">
-        <div class="min-w-0 flex items-center gap-2">
-          <svg class="w-4 h-4 shrink-0 text-gray-400 transform transition-transform ${open ? 'rotate-90' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
-          <span class="font-semibold text-gray-900 dark:text-white">${monthLabel(m.key)}</span>
-          ${m.key === current ? '<span class="pill bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">This month</span>' : ''}
-        </div>
-        <div class="flex items-start gap-3 sm:gap-5 shrink-0">
-          <div class="text-right">
-            <div class="text-sm font-semibold text-amber-600 dark:text-amber-400">${money(monthCost)}</div>
-            <div class="text-[11px] text-gray-400 dark:text-gray-500">Net cost</div>
-          </div>
-          <div class="text-right">
-            <div class="text-sm font-semibold ${profitClass(monthNet)}">${signedMoney(monthNet)}</div>
-            <div class="text-[11px] text-gray-400 dark:text-gray-500">Net</div>
-          </div>
-        </div>
-      </button>
-      <div class="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-gray-100 dark:border-gray-700 pt-3">
-        ${bucketBlock('Lidor', m.lidor, { charged: false, profit: false })}
-        ${bucketBlock('Neighbours', m.neighbours, { charged: true, profit: true })}
-      </div>
-      ${open && peopleHtml ? `<div class="px-4 pb-3 border-t border-gray-100 dark:border-gray-700">${peopleHtml}</div>` : ''}
-    </section>`;
-  }).join('');
-
-  renderChart(months);
 }
 
-function renderChart(months) {
-  const keys = months.map((m) => m.key).sort().slice(-12);
-  const byKey = new Map(months.map((m) => [m.key, m]));
-  const lidorCost = keys.map((k) => Math.round(byKey.get(k).lidor.cost * 100) / 100);
-  const nbCost = keys.map((k) => Math.round(byKey.get(k).neighbours.cost * 100) / 100);
-  const nbProfit = keys.map((k) => Math.round(byKey.get(k).neighbours.profit * 100) / 100);
+function monthCard(m) {
+  const monthNet = m.neighbours.profit;
+  const monthCost = m.lidor.cost + m.neighbours.cost;
+  const peopleHtml = m.byUser.map((p) => `
+    <div class="flex items-start justify-between gap-3 py-2 border-b border-gray-100 dark:border-gray-700 last:border-0">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2"><span class="udot dot-${userColorKey(p.user)}"></span><span class="text-sm font-medium text-gray-900 dark:text-white truncate">${esc(p.user)}</span></div>
+        <div class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${p.sessions} session${p.sessions === 1 ? '' : 's'} · ${p.kwh.toFixed(1)} kWh · cost ${money(p.cost)} · charged ${money(p.charged)}</div>
+      </div>
+      <div class="text-sm font-semibold shrink-0 ${profitClass(p.profit)}">${signedMoney(p.profit)}</div>
+    </div>`).join('');
+
+  return `<section class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
+    <button type="button" onclick="toggleMonth(this)" aria-controls="people-${m.key}" aria-expanded="false" class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-gray-50 dark:hover:bg-gray-700/50 transition">
+      <div class="min-w-0 flex items-center gap-2">
+        <svg class="w-4 h-4 shrink-0 text-gray-400 transform transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+        <span class="font-semibold text-gray-900 dark:text-white">${monthLabel(m.key)}</span>
+        ${m.key === currentMonth ? '<span class="pill bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">This month</span>' : ''}
+      </div>
+      <div class="flex items-start gap-3 sm:gap-5 shrink-0">
+        <div class="text-right">
+          <div class="text-sm font-semibold text-amber-600 dark:text-amber-400">${money(monthCost)}</div>
+          <div class="text-[11px] text-gray-400 dark:text-gray-500">Net cost</div>
+        </div>
+        <div class="text-right">
+          <div class="text-sm font-semibold ${profitClass(monthNet)}">${signedMoney(monthNet)}</div>
+          <div class="text-[11px] text-gray-400 dark:text-gray-500">Net</div>
+        </div>
+      </div>
+    </button>
+    <div class="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-gray-100 dark:border-gray-700 pt-3">
+      ${bucketBlock('Lidor', m.lidor, { charged: false, profit: false })}
+      ${bucketBlock('Neighbours', m.neighbours, { charged: true, profit: true })}
+    </div>
+    <div id="people-${m.key}" hidden class="px-4 pb-3 border-t border-gray-100 dark:border-gray-700">${peopleHtml || 'No neighbour sessions.'}</div>
+  </section>`;
+}
+
+function renderChart() {
+  if (!chartMonths.length || !window.Chart) return;
+  const keys = chartMonths.map(m => m.key);
+  const lidorCost = chartMonths.map(m => Math.round(m.lidor_cost * 100) / 100);
+  const nbCost = chartMonths.map(m => Math.round(m.neighbour_cost * 100) / 100);
+  const nbProfit = chartMonths.map(m => Math.round(m.neighbour_profit * 100) / 100);
   const isDark = document.documentElement.classList.contains('dark');
   const grid = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
   const ticks = isDark ? '#9ca3af' : '#6b7280';
@@ -414,45 +283,70 @@ function renderChart(months) {
   });
 }
 
-async function fetchAllSessions() {
-  const all = [];
-  let page = 1;
-  while (page <= 50) {
-    const res = await fetch('/api/sessions?page=' + page + '&page_size=200');
-    if (!res.ok) throw new Error('sessions');
-    const data = await res.json();
-    all.push(...(data.sessions || []));
-    if (!data.has_more) break;
-    page += 1;
+async function fetchMonths(through) {
+  const url = through ? '/api/monthly?through=' + encodeURIComponent(through) : '/api/monthly';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error('Failed to load months');
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
   }
-  return all;
+}
+
+function appendMonths(page) {
+  document.getElementById('monthsContainer').insertAdjacentHTML('beforeend', page.months.map(monthCard).join(''));
+  olderMonth = page.older;
+  document.getElementById('olderMonths').hidden = !olderMonth;
+}
+
+async function loadOlderMonths() {
+  const button = document.getElementById('olderMonths');
+  if (button.disabled || !olderMonth) return;
+  button.disabled = true;
+  button.textContent = 'Loading older months…';
+  try {
+    appendMonths(await fetchMonths(olderMonth));
+    button.textContent = 'Load older months';
+  } catch {
+    button.textContent = 'Couldn’t load older months. Retry';
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function load() {
+  const loading = document.getElementById('loadingState');
   try {
-    const [setRes, sessions] = await Promise.all([
-      fetch('/api/settings'),
-      fetchAllSessions(),
-    ]);
-    if (setRes.ok) {
-      const s = await setRes.json();
-      pricePerKwh = s.price_per_kwh ?? 0.64;
-      clockDiscountPercent = s.clock_discount_percent ?? 20;
-      clockSettings.clock_start = s.clock_start || '23:00';
-      clockSettings.clock_end = s.clock_end || '07:00';
-      setUserColors(s.user_colors);
+    const report = await fetchMonths();
+    currentMonth = report.current;
+    chartMonths = report.chart;
+    setUserColors(report.user_colors);
+    renderOverview(report);
+    appendMonths(report);
+    if (!report.months.length) {
+      const empty = document.getElementById('emptyState');
+      if (report.older) empty.textContent = 'No sessions in the last three months.';
+      empty.hidden = false;
     }
-    allSessions = sessions;
-    document.getElementById('loadingState').style.display = 'none';
+    document.getElementById('chartCard').hidden = !chartMonths.length;
     document.getElementById('contentArea').style.display = 'block';
-    render();
-  } catch (e) {
-    document.getElementById('loadingState').innerHTML =
-      '<div class="text-center text-red-500">Failed to load months.</div>';
+    loading.hidden = true;
+  } catch {
+    loading.innerHTML = '<button type="button" onclick="this.disabled = true; load()">Couldn’t load months. Retry</button>';
+    return;
   }
+  renderChart();
 }
 
-document.addEventListener('darkmodechange', () => { if (allSessions.length) render(); });
+const chartLibrary = document.getElementById('chartLibrary');
+chartLibrary.addEventListener('load', () => { if (!monthChart) renderChart(); });
+chartLibrary.addEventListener('error', () => {
+  document.getElementById('monthChart').parentElement.hidden = true;
+  document.getElementById('chartError').hidden = false;
+});
 
 load();
 </script>
