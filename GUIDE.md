@@ -682,7 +682,7 @@ Configure your preferences:
 - **Clock Hours** - Off-peak charging schedule
 - **Clock Discount** - Percentage discount during clock hours
 - **Users** - List of users for the dropdown
-- **Price per kWh** - Electricity rate for cost calculation
+- **Electricity rates** - Set the initial price per kWh and add a start date for each change. Each rate starts at midnight in Jerusalem and runs until the next change. Historical costs and profits recalculate when you save. Neighbour charges and recorded payments keep their saved amounts.
 - **Battery Capacity** - Your car's battery size (for calculations)
 - **Bluetooth Control** - Pause BLE to connect with phone app
 - **Telegram** - Enable or disable all Telegram messages and test notifications

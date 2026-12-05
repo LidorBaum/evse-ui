@@ -652,63 +652,7 @@ function fmtDate(isoStr){
   }
 }
 
-let pricePerKwh = 0;
 let batteryCapacity = 64;
-let clockDiscountPercent = 20;
-
-function isMinuteInClock(minute) {
-  const [startH, startM] = clockSettings.clock_start.split(':').map(Number);
-  const [endH, endM] = clockSettings.clock_end.split(':').map(Number);
-  const startMinutes = startH * 60 + startM;
-  const endMinutes = endH * 60 + endM;
-
-  if (startMinutes <= endMinutes) {
-    return minute >= startMinutes && minute < endMinutes;
-  } else {
-    return minute >= startMinutes || minute < endMinutes;
-  }
-}
-
-function calcClockMinutes(startedAt, endedAt) {
-  const startDate = new Date(startedAt);
-  const endDate = endedAt ? new Date(endedAt) : new Date();
-
-  let clockMins = 0;
-  let nonClockMins = 0;
-
-  const current = new Date(startDate);
-  while (current < endDate) {
-    const jTime = new Date(current.toLocaleString('en-US', { timeZone: 'Asia/Jerusalem' }));
-    const minuteOfDay = jTime.getHours() * 60 + jTime.getMinutes();
-
-    if (isMinuteInClock(minuteOfDay)) {
-      clockMins++;
-    } else {
-      nonClockMins++;
-    }
-    current.setMinutes(current.getMinutes() + 1);
-  }
-
-  return { clockMins, nonClockMins };
-}
-
-function calcSessionCost(energyVal, startedAt, endedAt) {
-  if (energyVal <= 0) return 0;
-
-  const { clockMins, nonClockMins } = calcClockMinutes(startedAt, endedAt);
-  const totalMins = clockMins + nonClockMins;
-
-  if (totalMins === 0) return energyVal * pricePerKwh;
-
-  const clockEnergy = energyVal * (clockMins / totalMins);
-  const nonClockEnergy = energyVal * (nonClockMins / totalMins);
-
-  const discountMultiplier = 1 - (clockDiscountPercent / 100);
-  const clockCost = clockEnergy * pricePerKwh * discountMultiplier;
-  const nonClockCost = nonClockEnergy * pricePerKwh;
-
-  return clockCost + nonClockCost;
-}
 
 function fmtSession(s){
   const start = fmtDate(s.started_at);
@@ -723,7 +667,7 @@ function fmtSession(s){
   }
   const energy = energyVal.toFixed(1) + ' kWh';
   const batteryPct = batteryCapacity > 0 ? Math.round((energyVal / batteryCapacity) * 100) : 0;
-  const cost = '₪' + calcSessionCost(energyVal, s.started_at, s.ended_at).toFixed(2);
+  const cost = '₪' + s.electricity_cost.toFixed(2);
 
   const user = (s.meta && s.meta.user) ? s.meta.user : 'Unknown';
   const note = (s.meta && s.meta.note) ? s.meta.note : '';
@@ -783,7 +727,7 @@ function openSessionSheet(sessionId) {
   }
 
   openActionSheet({
-    title: energyVal.toFixed(1) + ' kWh · ₪' + calcSessionCost(energyVal, s.started_at, s.ended_at).toFixed(2),
+    title: energyVal.toFixed(1) + ' kWh · ₪' + s.electricity_cost.toFixed(2),
     subtitle: fmtDate(s.started_at) + ' → ' + (ongoing ? 'ongoing' : fmtDate(s.ended_at)),
     actions: [
       { label: 'Switch user', hint: user, icon: '<svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>', run: () => openUserModal(s.id, user) },
@@ -879,7 +823,7 @@ async function openNeighborModal(sessionId) {
   let energyVal = 0;
   if (s.session_energy_kwh != null) energyVal = s.session_energy_kwh;
   else if (s.end_amount_kwh != null && s.start_amount_kwh != null) energyVal = s.end_amount_kwh - s.start_amount_kwh;
-  const systemCost = calcSessionCost(energyVal, s.started_at, s.ended_at);
+  const systemCost = s.electricity_cost;
   const user = meta.user || 'Unknown';
 
   document.getElementById('neighborSessionId').value = sessionId;
@@ -1096,8 +1040,6 @@ async function loadSettings(){
     clockSettings.clock_start = settings.clock_start || '07:00';
     clockSettings.clock_end = settings.clock_end || '23:00';
 
-    pricePerKwh = settings.price_per_kwh;
-    clockDiscountPercent = settings.clock_discount_percent ?? 20;
     batteryCapacity = settings.battery_capacity_kwh || 64;
     window.batteryCapacity = batteryCapacity;
 

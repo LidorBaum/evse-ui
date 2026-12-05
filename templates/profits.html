@@ -88,9 +88,6 @@
 
 <script>
 // ---- State ----
-let pricePerKwh = 0.64;
-let clockDiscountPercent = 20;
-let clockSettings = { clock_start: '23:00', clock_end: '07:00' };
 let pricedSessions = [];          // sessions that have a charge price, newest first
 const expanded = new Set();
 let profitChart = null;
@@ -124,36 +121,6 @@ function getSessionEnergy(s) {
   return 0;
 }
 
-function isMinuteInClock(minute) {
-  const [sh, sm] = clockSettings.clock_start.split(':').map(Number);
-  const [eh, em] = clockSettings.clock_end.split(':').map(Number);
-  const sM = sh * 60 + sm, eM = eh * 60 + em;
-  if (sM <= eM) return minute >= sM && minute < eM;
-  return minute >= sM || minute < eM;
-}
-
-function calcSessionCost(energyVal, startedAt, endedAt) {
-  if (!energyVal || energyVal <= 0) return 0;
-  if (!startedAt || !endedAt) return energyVal * pricePerKwh;
-  const start = new Date(startedAt);
-  const end = new Date(endedAt);
-  const totalMins = Math.max(1, Math.round((end - start) / 60000));
-  let clockMins = 0;
-  const step = Math.max(1, Math.floor(totalMins / 100));
-  for (let i = 0; i < totalMins; i += step) {
-    const t = new Date(start.getTime() + i * 60000);
-    const jt = new Date(t.toLocaleString('en-US', { timeZone: 'Asia/Jerusalem' }));
-    const mod = jt.getHours() * 60 + jt.getMinutes();
-    if (isMinuteInClock(mod)) clockMins += step;
-  }
-  clockMins = Math.min(clockMins, totalMins);
-  const nonClockMins = totalMins - clockMins;
-  const clockEnergy = energyVal * (clockMins / totalMins);
-  const nonClockEnergy = energyVal * (nonClockMins / totalMins);
-  const mult = 1 - (clockDiscountPercent / 100);
-  return clockEnergy * pricePerKwh * mult + nonClockEnergy * pricePerKwh;
-}
-
 function getMonthKey(isoStr) {
   if (!isoStr) return null;
   const d = new Date(isoStr);
@@ -169,7 +136,7 @@ function monthLabel(key) {
 // ---- Per-session profit ----
 function sessionProfit(s) {
   const energy = getSessionEnergy(s);
-  const cost = calcSessionCost(energy, s.started_at, s.ended_at);
+  const cost = s.electricity_cost;
   const charged = Number((s.meta || {}).neighbor_price) || 0;
   return { energy, cost, charged, profit: charged - cost };
 }
@@ -350,10 +317,6 @@ async function load() {
     ]);
     if (setRes.ok) {
       const s = await setRes.json();
-      pricePerKwh = s.price_per_kwh ?? 0.64;
-      clockDiscountPercent = s.clock_discount_percent ?? 20;
-      clockSettings.clock_start = s.clock_start || '23:00';
-      clockSettings.clock_end = s.clock_end || '07:00';
       setUserColors(s.user_colors);
     }
     if (sessRes.ok) {

@@ -1,44 +1,6 @@
-from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import date, datetime, timezone
 
-
-JERUSALEM = ZoneInfo("Asia/Jerusalem")
-
-
-def _minutes(value):
-    hour, minute = map(int, value.split(":"))
-    return hour * 60 + minute
-
-
-def _parse_time(value):
-    try:
-        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
-    except (AttributeError, ValueError):
-        return None
-
-
-def _cost(energy, start, end, rate, clock_start, clock_end, discount):
-    if energy <= 0:
-        return 0.0
-    if end is None:
-        return energy * rate
-    # Match the Monthly page's minute rounding, sampling and Jerusalem DST.
-    duration = max(1, int((end - start).total_seconds() / 60 + 0.5))
-    step = max(1, duration // 100)
-    clock_minutes = 0
-    for offset in range(0, duration, step):
-        local = (start + timedelta(minutes=offset)).astimezone(JERUSALEM)
-        minute = local.hour * 60 + local.minute
-        if clock_start <= clock_end:
-            discounted = clock_start <= minute < clock_end
-        else:
-            discounted = minute >= clock_start or minute < clock_end
-        if discounted:
-            clock_minutes += step
-    clock_minutes = min(clock_minutes, duration)
-    return (energy * (clock_minutes / duration) * rate * discount
-            + energy * ((duration - clock_minutes) / duration) * rate)
+from electricity import ElectricityTariff, JERUSALEM, parse_time
 
 
 def _bucket():
@@ -62,10 +24,7 @@ def monthly_report(sessions, settings, through: date | None = None):
     now = datetime.now(timezone.utc)
     current = now.astimezone(JERUSALEM).date().replace(day=1)
     last_month = _month_number(through or current)
-    rate = settings.get("price_per_kwh", 0.64)
-    clock_start = _minutes(settings.get("clock_start") or "23:00")
-    clock_end = _minutes(settings.get("clock_end") or "07:00")
-    discount = 1 - settings.get("clock_discount_percent", 20) / 100
+    tariff = ElectricityTariff(settings)
     months = {}
     people = {}
     older = None
@@ -79,7 +38,7 @@ def monthly_report(sessions, settings, through: date | None = None):
         if through is None and not has_price and name not in ("", "lidor", "unknown", "unknown (offline)"):
             missing_count += 1
             missing_id = sid
-        start = _parse_time(started)
+        start = parse_time(started)
         if start is None:
             continue
         month = start.astimezone(JERUSALEM).date().replace(day=1)
@@ -90,8 +49,7 @@ def monthly_report(sessions, settings, through: date | None = None):
         if through is not None and not on_page:
             continue
 
-        cost = _cost(energy, start, _parse_time(ended) if ended else now,
-                     rate, clock_start, clock_end, discount)
+        cost = tariff.cost(energy, start, parse_time(ended) if ended else now)
         try:
             charged = float(price) if has_price else 0.0
         except (TypeError, ValueError):

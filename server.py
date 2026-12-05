@@ -8,15 +8,16 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi import Cookie, FastAPI, Response
+from fastapi import Cookie, FastAPI, HTTPException, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from paho.mqtt import client as mqtt
+from electricity import ElectricityTariff, parse_time, valid_price, validated_rates
 from monthly import monthly_report
 
 # ---- Auth config ----
@@ -132,7 +133,6 @@ def _send_telegram(message: str, silent: bool = False, reply_markup: dict | None
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 # ---- Cost calculation ----
-DEFAULT_CLOCK_DISCOUNT = 20  # 20% off during clock hours
 
 def _is_minute_in_clock(minute: int, clock_start: str, clock_end: str) -> bool:
     """Check if a minute-of-day is within clock hours."""
@@ -151,7 +151,7 @@ def _span_period(start_dt: datetime, end_dt: datetime) -> str:
     """Return 'clock', 'regular', or 'mixed' for the time span [start_dt, end_dt].
 
     A span is 'clock' if every minute lies in clock-discount hours, 'regular' if every
-    minute lies outside, else 'mixed'. Uses UTC+2 approximation to match cost calc.
+    minute lies outside, else 'mixed'. Uses the existing UTC+2 approximation for merge eligibility.
     """
     if end_dt < start_dt:
         return "mixed"
@@ -175,51 +175,6 @@ def _span_period(start_dt: datetime, end_dt: datetime) -> str:
     return "clock" if seen_clock else "regular"
 
 
-def _calc_session_cost(energy: float, started_at: str, ended_at: str) -> float:
-    """Calculate session cost with clock discount."""
-    if energy <= 0:
-        return 0.0
-    
-    price_per_kwh = app_settings.get("price_per_kwh", 0.55)
-    clock_start = app_settings.get("clock_start", "23:00")
-    clock_end = app_settings.get("clock_end", "07:00")
-    
-    try:
-        start_dt = datetime.fromisoformat(started_at.replace('Z', '+00:00'))
-        end_dt = datetime.fromisoformat(ended_at.replace('Z', '+00:00'))
-    except:
-        return energy * price_per_kwh
-    
-    total_mins = max(1, int((end_dt - start_dt).total_seconds() / 60))
-    
-    # Sample every 5 minutes for speed
-    clock_mins = 0
-    step = max(1, total_mins // 100)
-    samples = 0
-    
-    for i in range(0, total_mins, step):
-        sample_time = start_dt + __import__('datetime').timedelta(minutes=i)
-        # Convert to Jerusalem time
-        jerusalem_hour = (sample_time.hour + 2) % 24  # Rough UTC+2 approximation
-        minute_of_day = jerusalem_hour * 60 + sample_time.minute
-        
-        if _is_minute_in_clock(minute_of_day, clock_start, clock_end):
-            clock_mins += step
-        samples += 1
-    
-    clock_mins = min(clock_mins, total_mins)
-    non_clock_mins = total_mins - clock_mins
-    
-    # Split energy proportionally
-    clock_energy = energy * (clock_mins / total_mins) if total_mins > 0 else 0
-    non_clock_energy = energy * (non_clock_mins / total_mins) if total_mins > 0 else energy
-    
-    # Apply discount to clock hours
-    discount_percent = app_settings.get("clock_discount_percent", DEFAULT_CLOCK_DISCOUNT)
-    discount_multiplier = 1 - (discount_percent / 100)
-    cost = (clock_energy * price_per_kwh * discount_multiplier) + (non_clock_energy * price_per_kwh)
-    return cost
-
 def _load_settings() -> dict:
     defaults = {
         "clock_start": "07:00",
@@ -228,43 +183,47 @@ def _load_settings() -> dict:
         "user_colors": {},  # user name -> chip colour key (see USER_COLOR_KEYS)
         "selected_user": "User",  # Currently selected user for new sessions
         "price_per_kwh": 0.64,
+        "electricity_rates": [],
         "clock_discount_percent": 20,  # 20% off during clock hours
         "battery_capacity_kwh": 64.0,  # MG4 default
         "telegram_enabled": True,
         "telegram_notify_service_up": True,
     }
-    needs_save = False
-
-    if not os.path.exists(SETTINGS_FILE):
-        # No file exists, use defaults and save them
-        _save_settings(defaults)
-        return defaults
-
     try:
         with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        # Merge with defaults for any missing keys
-        for k, v in defaults.items():
-            if k not in data:
-                data[k] = v
-                needs_save = True
-        # Save back if we added missing keys
-        if needs_save:
-            _save_settings(data)
-        return data
-    except Exception:
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError):
         return defaults
 
-def _save_settings(settings: dict):
-    try:
-        tmp = SETTINGS_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(settings, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, SETTINGS_FILE)
-    except Exception:
-        pass
+    settings = {**defaults, **data}
+    settings["price_per_kwh"] = valid_price(settings["price_per_kwh"])
+    settings["electricity_rates"] = validated_rates(settings["electricity_rates"])
+    if settings != data:
+        _save_settings(settings)
+    return settings
 
+
+def _save_settings(settings: dict):
+    tmp = SETTINGS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(settings, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, SETTINGS_FILE)
+
+
+_settings_lock = threading.Lock()
 app_settings: dict = _load_settings()
+
+
+def _update_settings(changes):
+    global app_settings
+    with _settings_lock:
+        updated = {**app_settings, **changes}
+        _save_settings(updated)
+        app_settings = updated
+        return updated
+
 
 app = FastAPI()
 
@@ -827,7 +786,7 @@ def _update_sessions_from_charge(charge: dict):
             # Telegram notification for session end
             battery_capacity = app_settings.get("battery_capacity_kwh", 64.0)
             battery_pct = round((session_energy / battery_capacity) * 100) if battery_capacity > 0 else 0
-            session_cost = _calc_session_cost(session_energy, started_at, ts)
+            session_cost = ElectricityTariff(app_settings).cost(session_energy, parse_time(started_at), parse_time(ts))
             _send_telegram(
                 f"⚡ <b>Charging Complete!</b>\n"
                 f"🔋 Energy: {session_energy:.1f} kWh (+{battery_pct}%)\n"
@@ -961,14 +920,18 @@ def api_sessions(page: int = 1, page_size: int = 30, user: str = ""):
         total = len(items)
         start = (page - 1) * page_size
         end = start + page_size
-        page_items = items[start:end]
+        page_items = [s.copy() for s in items[start:end]]
 
-        return {
-            "sessions": page_items,
-            "total": total,
-            "page": page,
-            "has_more": end < total,
-        }
+    tariff = ElectricityTariff(app_settings)
+    now = datetime.now(timezone.utc)
+    for session in page_items:
+        session["electricity_cost"] = _session_cost(session, tariff, now)
+    return {
+        "sessions": page_items,
+        "total": total,
+        "page": page,
+        "has_more": end < total,
+    }
 
 
 def _get_session_energy(s: dict) -> float:
@@ -981,6 +944,11 @@ def _get_session_energy(s: dict) -> float:
     if start_a is not None and end_a is not None:
         return max(0.0, float(end_a) - float(start_a))
     return 0.0
+
+
+def _session_cost(session, tariff, now):
+    end = parse_time(session["ended_at"]) if session.get("ended_at") else now
+    return tariff.cost(_get_session_energy(session), parse_time(session.get("started_at")), end)
 
 
 @app.get("/api/monthly")
@@ -1012,7 +980,8 @@ def api_sessions_summary(user: str = ""):
         if user:
             items = [s for s in items if (s.get("meta") or {}).get("user", "Unknown") == user]
 
-        now = datetime.utcnow()
+        tariff = ElectricityTariff(app_settings)
+        now = datetime.now(timezone.utc)
         current_month = f"{now.year}-{now.month:02d}"
 
         total_kwh = 0.0
@@ -1027,8 +996,7 @@ def api_sessions_summary(user: str = ""):
         for s in items:
             energy = _get_session_energy(s)
             started_at = s.get("started_at", "")
-            ended_at = s.get("ended_at", "")
-            cost = _calc_session_cost(energy, started_at, ended_at or _utc_iso())
+            cost = _session_cost(s, tariff, now)
 
             total_kwh += energy
             total_cost += cost
@@ -1558,43 +1526,44 @@ def api_get_settings():
 
 @app.post("/api/settings")
 def api_post_settings(new_settings: dict):
-    global app_settings
+    changes = {}
     # Update only known keys
     if "clock_start" in new_settings:
-        app_settings["clock_start"] = new_settings["clock_start"]
+        changes["clock_start"] = new_settings["clock_start"]
     if "clock_end" in new_settings:
-        app_settings["clock_end"] = new_settings["clock_end"]
+        changes["clock_end"] = new_settings["clock_end"]
     if "users" in new_settings and isinstance(new_settings["users"], list):
-        app_settings["users"] = new_settings["users"]
+        changes["users"] = new_settings["users"]
     if "user_colors" in new_settings and isinstance(new_settings["user_colors"], dict):
-        app_settings["user_colors"] = {
+        changes["user_colors"] = {
             str(user): colour
             for user, colour in new_settings["user_colors"].items()
             if colour in USER_COLOR_KEYS
         }
     if "selected_user" in new_settings:
-        app_settings["selected_user"] = new_settings["selected_user"]
-    if "price_per_kwh" in new_settings:
-        try:
-            app_settings["price_per_kwh"] = float(new_settings["price_per_kwh"])
-        except (TypeError, ValueError):
-            pass
+        changes["selected_user"] = new_settings["selected_user"]
+    try:
+        if "price_per_kwh" in new_settings:
+            changes["price_per_kwh"] = valid_price(new_settings["price_per_kwh"])
+        if "electricity_rates" in new_settings:
+            changes["electricity_rates"] = validated_rates(new_settings["electricity_rates"])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if "battery_capacity_kwh" in new_settings:
         try:
-            app_settings["battery_capacity_kwh"] = float(new_settings["battery_capacity_kwh"])
+            changes["battery_capacity_kwh"] = float(new_settings["battery_capacity_kwh"])
         except (TypeError, ValueError):
             pass
     if "clock_discount_percent" in new_settings:
         try:
-            app_settings["clock_discount_percent"] = int(new_settings["clock_discount_percent"])
+            changes["clock_discount_percent"] = int(new_settings["clock_discount_percent"])
         except (TypeError, ValueError):
             pass
     if "telegram_enabled" in new_settings:
-        app_settings["telegram_enabled"] = bool(new_settings["telegram_enabled"])
+        changes["telegram_enabled"] = bool(new_settings["telegram_enabled"])
     if "telegram_notify_service_up" in new_settings:
-        app_settings["telegram_notify_service_up"] = bool(new_settings["telegram_notify_service_up"])
-    _save_settings(app_settings)
-    return {"ok": True, "settings": app_settings}
+        changes["telegram_notify_service_up"] = bool(new_settings["telegram_notify_service_up"])
+    return {"ok": True, "settings": _update_settings(changes)}
 
 
 def pause_ble_for(seconds: int):
@@ -1710,6 +1679,8 @@ def _send_telegram_file(file_path: str, caption: str = "", silent: bool = True):
 def _build_status_message() -> str:
     """Build a rich status message from current charger state."""
     lines = []
+    tariff = ElectricityTariff(app_settings)
+    now = datetime.now(timezone.utc)
 
     # Availability
     status_emoji = "🟢" if availability == "online" else "🔴" if availability == "offline" else "⚪"
@@ -1760,8 +1731,7 @@ def _build_status_message() -> str:
             energy = max(0.0, float(end_amt) - float(start_amt))
             battery_cap = app_settings.get("battery_capacity_kwh", 64.0)
             battery_pct = round((energy / battery_cap) * 100) if battery_cap > 0 else 0
-            price = app_settings.get("price_per_kwh", 0.55)
-            cost_est = energy * price
+            cost_est = tariff.cost(energy, parse_time(started), now)
             lines.append(f"⚡ Energy: {energy:.2f} kWh (+{battery_pct}%)")
             lines.append(f"💰 Cost est: ₪{cost_est:.2f}")
     else:
@@ -1769,7 +1739,6 @@ def _build_status_message() -> str:
         lines.append("💤 <b>Not charging</b>")
 
     # Monthly stats
-    now = datetime.utcnow()
     current_month = f"{now.year}-{now.month:02d}"
     m_kwh = 0.0
     m_cost = 0.0
@@ -1781,7 +1750,7 @@ def _build_status_message() -> str:
             if started_at[:7] == current_month:
                 energy = _get_session_energy(s)
                 m_kwh += energy
-                m_cost += _calc_session_cost(energy, started_at, s.get("ended_at") or _utc_iso())
+                m_cost += _session_cost(s, tariff, now)
                 m_sessions += 1
 
     lines.append("")
@@ -2349,9 +2318,7 @@ def api_start():
 
 def _start_charging(user: str, amps: int | None = None) -> int:
     """Record who is charging and send start at the given amps."""
-    global app_settings
-    app_settings["selected_user"] = user
-    _save_settings(app_settings)
+    _update_settings({"selected_user": user})
 
     if amps is None:
         amps = latest_config.get("charge_amps") or 16

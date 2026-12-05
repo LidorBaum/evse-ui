@@ -254,7 +254,7 @@ async function openNeighborModal(sessionId) {
   if (!s) return;
   const meta = s.meta || {};
   const energyVal = getSessionEnergy(s);
-  const systemCost = calcSessionCost(energyVal, s.started_at, s.ended_at);
+  const systemCost = s.electricity_cost;
   const user = meta.user || 'Unknown';
 
   document.getElementById('neighborSessionId').value = sessionId;
@@ -496,9 +496,6 @@ const isDarkMode = (function() {
   return isDark;
 })();
 
-let pricePerKwh = 0;
-let clockSettings = { clock_start: '23:00', clock_end: '07:00' };
-let clockDiscountPercent = 20;
 let loadedSessions = [];  // Only the sessions loaded so far (paginated)
 let unpricedSessions = [];
 let selectedUser = '';
@@ -524,75 +521,6 @@ function fmtDate(isoStr){
   } catch(e) {
     return isoStr;
   }
-}
-
-function isMinuteInClock(minute) {
-  const [startH, startM] = clockSettings.clock_start.split(':').map(Number);
-  const [endH, endM] = clockSettings.clock_end.split(':').map(Number);
-  const startMinutes = startH * 60 + startM;
-  const endMinutes = endH * 60 + endM;
-
-  if (startMinutes <= endMinutes) {
-    return minute >= startMinutes && minute < endMinutes;
-  } else {
-    return minute >= startMinutes || minute < endMinutes;
-  }
-}
-
-function calcClockMinutes(startedAt, endedAt) {
-  const startDate = new Date(startedAt);
-  const endDate = endedAt ? new Date(endedAt) : new Date();
-  const totalMins = Math.max(0, Math.round((endDate - startDate) / 60000));
-  
-  if (totalMins === 0) return { clockMins: 0, nonClockMins: 0 };
-  
-  const [startH, startM] = clockSettings.clock_start.split(':').map(Number);
-  const [endH, endM] = clockSettings.clock_end.split(':').map(Number);
-  const clockStart = startH * 60 + startM;
-  const clockEnd = endH * 60 + endM;
-  
-  if (totalMins <= 1440) {
-    let clockMins = 0;
-    const step = Math.max(1, Math.floor(totalMins / 100));
-    for (let i = 0; i < totalMins; i += step) {
-      const t = new Date(startDate.getTime() + i * 60000);
-      const jTime = new Date(t.toLocaleString('en-US', { timeZone: 'Asia/Jerusalem' }));
-      const minuteOfDay = jTime.getHours() * 60 + jTime.getMinutes();
-      
-      const inClock = clockStart <= clockEnd 
-        ? (minuteOfDay >= clockStart && minuteOfDay < clockEnd)
-        : (minuteOfDay >= clockStart || minuteOfDay < clockEnd);
-      
-      if (inClock) clockMins += step;
-    }
-    clockMins = Math.min(clockMins, totalMins);
-    return { clockMins, nonClockMins: totalMins - clockMins };
-  }
-  
-  const clockHoursPerDay = clockStart <= clockEnd 
-    ? (clockEnd - clockStart) / 60 
-    : (1440 - clockStart + clockEnd) / 60;
-  const clockRatio = clockHoursPerDay / 24;
-  const clockMins = Math.round(totalMins * clockRatio);
-  return { clockMins, nonClockMins: totalMins - clockMins };
-}
-
-function calcSessionCost(energyVal, startedAt, endedAt) {
-  if (energyVal <= 0) return 0;
-
-  const { clockMins, nonClockMins } = calcClockMinutes(startedAt, endedAt);
-  const totalMins = clockMins + nonClockMins;
-
-  if (totalMins === 0) return energyVal * pricePerKwh;
-
-  const clockEnergy = energyVal * (clockMins / totalMins);
-  const nonClockEnergy = energyVal * (nonClockMins / totalMins);
-
-  const discountMultiplier = 1 - (clockDiscountPercent / 100);
-  const clockCost = clockEnergy * pricePerKwh * discountMultiplier;
-  const nonClockCost = nonClockEnergy * pricePerKwh;
-
-  return clockCost + nonClockCost;
 }
 
 function getSessionEnergy(s) {
@@ -853,7 +781,7 @@ function fmtSession(s){
 
   const energyVal = getSessionEnergy(s);
   const energy = energyVal.toFixed(1) + ' kWh';
-  const cost = '₪' + calcSessionCost(energyVal, s.started_at, s.ended_at).toFixed(2);
+  const cost = '₪' + s.electricity_cost.toFixed(2);
 
   const user = (s.meta && s.meta.user) ? s.meta.user : 'Unknown';
   const note = (s.meta && s.meta.note) ? s.meta.note : '';
@@ -895,7 +823,7 @@ function openSessionSheet(sessionId) {
   const ongoing = !s.ended_at;
   const energyVal = getSessionEnergy(s);
   const energy = energyVal.toFixed(1) + ' kWh';
-  const cost = '₪' + calcSessionCost(energyVal, s.started_at, s.ended_at).toFixed(2);
+  const cost = '₪' + s.electricity_cost.toFixed(2);
   const user = (s.meta && s.meta.user) ? s.meta.user : 'Unknown';
   const note = (s.meta && s.meta.note) ? s.meta.note : '';
   const price = (s.meta && s.meta.neighbor_price != null) ? s.meta.neighbor_price : null;
@@ -919,10 +847,6 @@ async function loadSettings(){
     const r = await fetch('/api/settings');
     if (!r.ok) return;
     const s = await r.json();
-    pricePerKwh = s.price_per_kwh;
-    clockDiscountPercent = s.clock_discount_percent ?? 20;
-    clockSettings.clock_start = s.clock_start || '23:00';
-    clockSettings.clock_end = s.clock_end || '07:00';
     availableUsers = s.users || ['User'];
     setUserColors(s.user_colors);
     window.batteryCapacity = s.battery_capacity_kwh || 64;
@@ -1047,7 +971,7 @@ async function loadUnpriced() {
   document.getElementById('unpricedList').innerHTML = unpricedSessions.map((s) => {
     const user = (s.meta && s.meta.user) ? s.meta.user : 'Unknown';
     const energy = getSessionEnergy(s);
-    const cost = calcSessionCost(energy, s.started_at, s.ended_at);
+    const cost = s.electricity_cost;
     const safeUser = String(user).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const q = String(s.id).replace(/'/g, "\\'");
     return `<div id="${unpricedId(s.id)}" class="unpriced-row flex items-center justify-between gap-3 py-2 border-b border-amber-100 dark:border-amber-900/40 last:border-0">

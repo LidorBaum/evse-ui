@@ -146,7 +146,7 @@ TELEGRAM_CHAT_ID=your_chat_id
 ### Settings (via UI)
 - **Clock Hours** - Scheduled charging window (for timer & discount calculation)
 - **Users** - List of users for the dropdown
-- **Price per kWh** - Electricity rate for cost estimation
+- **Electricity rates** - Set the initial price per kWh and add a start date for each change. Each rate starts at midnight in Jerusalem and runs until the next change. Historical costs and profits recalculate when you save. Neighbour charges and recorded payments keep their saved amounts.
 - **Battery Capacity** - Your car's battery size (for % calculations)
 
 ## 🔧 Running as a Service
